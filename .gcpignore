@@ -1,0 +1,5 @@
+.gcpignore
+.git
+.gitignore
+.next/
+node_modules/

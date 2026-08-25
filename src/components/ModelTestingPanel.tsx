@@ -1,0 +1,766 @@
+"use client";
+
+import React, { useState, useEffect } from "react";
+import { useBq } from "@/context/BqContext";
+import { 
+  Play, 
+  Upload, 
+  Download, 
+  Loader2, 
+  AlertCircle, 
+  CheckCircle, 
+  HelpCircle,
+  FileSpreadsheet,
+  Settings2,
+  Table,
+  Sparkles,
+  Info
+} from "lucide-react";
+
+export const ModelTestingPanel: React.FC = () => {
+  const {
+    projectId,
+    datasetName,
+    clientEmail,
+    privateKey,
+    isConnected,
+    modelName,
+    modelType,
+    selectedFeatures,
+    previewData,
+    sqlPreview,
+    activeHackathon,
+    setIsBuddyOpen,
+    setBuddyPreQuery,
+    customInputs,
+    setCustomInputs,
+    singleResult,
+    setSingleResult,
+    singleSqlUsed,
+    setSingleSqlUsed,
+  } = useBq();
+
+  const [activeTab, setActiveTab] = useState<"single" | "batch">("single");
+  const [isSingleTesting, setIsSingleTesting] = useState(false);
+  const [singleError, setSingleError] = useState<string | null>(null);
+
+  // Batch states
+  const [batchFile, setBatchFile] = useState<File | null>(null);
+  const [batchFileName, setBatchFileName] = useState("");
+  const [isBatchTesting, setIsBatchTesting] = useState(false);
+  const [batchResults, setBatchResults] = useState<{ columns: any[]; rows: any[] } | null>(null);
+  const [batchError, setBatchError] = useState<string | null>(null);
+
+  // Initialize input defaults based on features, preserving existing values
+  useEffect(() => {
+    if (selectedFeatures && selectedFeatures.length > 0) {
+      const currentKeys = Object.keys(customInputs);
+      const isMatch = selectedFeatures.length === currentKeys.length && 
+                      selectedFeatures.every(f => currentKeys.includes(f));
+      
+      if (!isMatch) {
+        const defaults: Record<string, string> = {};
+        selectedFeatures.forEach(feat => {
+          const col = previewData?.columns.find(c => c.name === feat);
+          if (col?.type === "INT64" || col?.type === "FLOAT64") {
+            defaults[feat] = "0";
+          } else {
+            defaults[feat] = "";
+          }
+        });
+        setCustomInputs(defaults);
+        setSingleResult(null);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedFeatures, previewData]);
+
+  const triggerBuddyHelp = (question: string) => {
+    setBuddyPreQuery(question);
+    setIsBuddyOpen(true);
+  };
+
+  const handleInputChange = (featureName: string, val: string) => {
+    setCustomInputs({
+      ...customInputs,
+      [featureName]: val
+    });
+  };
+
+  const handleSingleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSingleTesting(true);
+    setSingleError(null);
+    setSingleResult(null);
+
+    try {
+      const response = await fetch("/api/bq/predict", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectId,
+          datasetName,
+          clientEmail,
+          privateKey,
+          modelName,
+          modelType,
+          inputs: customInputs,
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || "Failed to compile test prediction.");
+      }
+
+      setSingleResult(data.predictionRow);
+      setSingleSqlUsed(data.sqlUsed);
+    } catch (err: any) {
+      setSingleError(err.message || "An unexpected error occurred during prediction.");
+    } finally {
+      setIsSingleTesting(false);
+    }
+  };
+
+  // CSV Batch Inference File Picker
+  const handleBatchFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      setBatchFile(file);
+      setBatchFileName(file.name);
+      setBatchResults(null);
+      setBatchError(null);
+    }
+  };
+
+  const handleBatchSubmit = async () => {
+    if (!batchFile) return;
+    setIsBatchTesting(true);
+    setBatchError(null);
+    setBatchResults(null);
+
+    const isOffline = !projectId || !clientEmail || !privateKey;
+
+    try {
+      if (isOffline) {
+        // Simulated Batch prediction delay
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        
+        // Parse simulated rows from input features schema
+        const cols = selectedFeatures.map(f => {
+          const colInfo = previewData?.columns.find(c => c.name === f);
+          return { name: f, type: colInfo?.type || "STRING" };
+        });
+        
+        // Append predictions
+        const isClustering = modelType === "KMEANS";
+        const isArima = modelType === "ARIMA_PLUS";
+        const isReg = modelType === "LINEAR_REG" || modelType === "BOOSTED_TREE_REGRESSOR";
+        
+        const predictionColName = isClustering 
+          ? "CENTROID_ID" 
+          : isArima 
+          ? "forecast_value" 
+          : `predicted_${targetLabel()}`;
+
+        const finalCols = [
+          ...cols,
+          { name: predictionColName, type: isReg ? "FLOAT64" : isClustering ? "INT64" : "INT64" }
+        ];
+
+        const mockRows = [];
+        for (let i = 0; i < 5; i++) {
+          const row: Record<string, any> = {};
+          selectedFeatures.forEach(f => {
+            const colInfo = previewData?.columns.find(c => c.name === f);
+            row[f] = colInfo?.type === "INT64" || colInfo?.type === "FLOAT64" ? Math.floor(Math.random() * 80) : "test";
+          });
+          row[predictionColName] = isReg 
+            ? Math.round((Math.random() * 200 + 10) * 100) / 100 
+            : isClustering 
+            ? Math.floor(Math.random() * 4) + 1 
+            : Math.random() > 0.5 ? 1 : 0;
+          mockRows.push(row);
+        }
+
+        setBatchResults({ columns: finalCols, rows: mockRows });
+      } else {
+        // Upload the batch file first
+        const formData = new FormData();
+        formData.append("projectId", projectId);
+        formData.append("datasetName", datasetName);
+        formData.append("clientEmail", clientEmail);
+        formData.append("privateKey", privateKey);
+        formData.append("file", batchFile);
+
+        const uploadRes = await fetch("/api/bq/upload-csv", {
+          method: "POST",
+          body: formData,
+        });
+
+        const uploadData = await uploadRes.json();
+        if (!uploadRes.ok || !uploadData.success) {
+          throw new Error(uploadData.error || "Failed to upload test CSV to BigQuery.");
+        }
+
+        const testTable = uploadData.tableName;
+        const cleanDatasetName = datasetName.includes(".") ? datasetName.split(".").pop()! : datasetName;
+        const modelFQN = `${projectId}.${cleanDatasetName}.${modelName}`;
+
+        // Call predicting query
+        const predictSql = `SELECT * FROM ML.PREDICT(MODEL \`${modelFQN}\`,\n  (SELECT * FROM \`${testTable}\`)\n);`;
+
+        const bqRes = await fetch("/api/bq/train", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId,
+            datasetName: cleanDatasetName,
+            clientEmail,
+            privateKey,
+            modelName: "batch_prediction_job",
+            sql: predictSql,
+          }),
+        });
+
+        const bqData = await bqRes.json();
+        if (!bqRes.ok || !bqData.success) {
+          throw new Error(bqData.error || "Failed to execute batch prediction SQL inside BigQuery.");
+        }
+
+        // Fetch prediction outcomes preview
+        const previewRes = await fetch("/api/bq/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            projectId,
+            datasetName: cleanDatasetName,
+            clientEmail,
+            privateKey,
+            tableId: testTable, // The predict results usually output to a table or we can view rows directly
+          }),
+        });
+
+        const previewDataJson = await previewRes.json();
+        if (!previewRes.ok) {
+          throw new Error(previewDataJson.error || "Failed to load predictions preview.");
+        }
+
+        setBatchResults({
+          columns: previewDataJson.columns,
+          rows: previewDataJson.rows.slice(0, 10),
+        });
+      }
+    } catch (err: any) {
+      setBatchError(err.message || "Failed to run batch test.");
+    } finally {
+      setIsBatchTesting(false);
+    }
+  };
+
+  const targetLabel = () => {
+    const defaultLabel = previewData?.columns[previewData.columns.length - 1]?.name || "label";
+    return defaultLabel;
+  };
+
+  // Compile full SQL Pipeline script for download
+  const handleDownloadScript = () => {
+    const isArima = modelType === "ARIMA_PLUS";
+    const cleanDatasetName = datasetName.includes(".") ? datasetName.split(".").pop()! : datasetName;
+    const modelFQN = `\`${projectId || "project"}.${cleanDatasetName || "dataset"}.${modelName}\``;
+    
+    let sampleValuesSql = selectedFeatures.map(f => {
+      const col = previewData?.columns.find(c => c.name === f);
+      if (col?.type === "INT64" || col?.type === "FLOAT64") return `0 AS ${f}`;
+      return `'test_value' AS ${f}`;
+    }).join(",\n  ");
+
+    const fullScript = `-- ==========================================
+-- BQML MACHINE LEARNING PIPELINE SQL SCRIPT
+-- Model Name: ${modelName}
+-- Model Algorithm Type: ${modelType}
+-- Generated: ${new Date().toLocaleDateString()}
+-- ==========================================
+
+-- 1. Create Model (DDL)
+${sqlPreview}
+
+-- 2. Evaluate Model Performance
+SELECT * FROM ML.EVALUATE(MODEL ${modelFQN});
+
+-- 3. Example Single Prediction / Inference
+${isArima ? `-- ARIMA Time Series Forecast predictions:
+SELECT * FROM ML.FORECAST(MODEL ${modelFQN},
+  STRUCT(30 AS horizon)
+);` : `SELECT * FROM ML.PREDICT(MODEL ${modelFQN},
+  (SELECT
+    ${sampleValuesSql}
+  )
+);`}
+
+${!isArima ? `-- 4. Batch Prediction against Evaluation set
+SELECT * FROM ML.PREDICT(MODEL ${modelFQN},
+  (SELECT * FROM \`${activeHackathon?.evaluationTable || `${projectId || "project"}.${cleanDatasetName || "dataset"}.evaluation_table`}\`)
+);` : ""}
+`;
+
+    const blob = new Blob([fullScript], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${modelName}_complete_pipeline.sql`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  // Parse custom predictions row to render nicely
+  const getPredictionOutput = (row: any) => {
+    const predKey = Object.keys(row).find(k => k.startsWith("predicted_") && !k.endsWith("_probs"));
+    if (predKey) {
+      const val = row[predKey];
+      const probsKey = `${predKey}_probs`;
+      const probs = row[probsKey];
+      return { key: predKey, val, probs };
+    }
+    if (row.forecast_value !== undefined) {
+      return { 
+        key: "forecast_value", 
+        val: row.forecast_value, 
+        bounds: [row.prediction_interval_lower_bound, row.prediction_interval_upper_bound] 
+      };
+    }
+    if (row.CENTROID_ID !== undefined) {
+      return { 
+        key: "CENTROID_ID", 
+        val: row.CENTROID_ID, 
+        distance: row.NEAREST_CENTROIDS_DISTANCE?.[0]?.DISTANCE 
+      };
+    }
+    const lastKey = Object.keys(row)[Object.keys(row).length - 1];
+    return { key: lastKey, val: row[lastKey] };
+  };
+
+  const getOutcomeExplanation = (predKey: string, val: any, row: any) => {
+    const isNum = !isNaN(Number(val));
+    const numVal = Number(val);
+    const target = predKey.replace(/^predicted_/, "");
+
+    // 1. Time Series Forecasting
+    if (predKey === "forecast_value") {
+      const lower = row.prediction_interval_lower_bound !== undefined ? Math.round(row.prediction_interval_lower_bound).toLocaleString() : null;
+      const upper = row.prediction_interval_upper_bound !== undefined ? Math.round(row.prediction_interval_upper_bound).toLocaleString() : null;
+      const rangeText = lower && upper ? ` (Expected range: ${lower} to ${upper} units)` : "";
+      return {
+        formattedVal: `${Math.round(numVal).toLocaleString()} units`,
+        explanation: `Forecasted demand volume for the target horizon timeline${rangeText}.`
+      };
+    }
+
+    // 2. K-Means Clustering
+    if (predKey === "CENTROID_ID") {
+      const distance = row.NEAREST_CENTROIDS_DISTANCE?.[0]?.DISTANCE;
+      const distText = distance !== undefined ? ` with a proximity distance score of ${distance}` : "";
+      return {
+        formattedVal: `Segment Group #${val}`,
+        explanation: `Assigned customer profile cluster cohort matching similar purchasing habits${distText}.`
+      };
+    }
+
+    // 3. Binary Classification Targets run via Linear Regression (outputs score 0 to 1)
+    const isBinaryLike = target === "churned" || target === "is_fraud" || target === "is_high_risk";
+    const isLinearReg = modelType === "LINEAR_REG" || modelType === "BOOSTED_TREE_REGRESSOR";
+    
+    if (isLinearReg && isBinaryLike && isNum) {
+      const probPct = Math.round(numVal * 1000) / 10;
+      const cappedPct = Math.min(100, Math.max(0, probPct));
+      let riskLevel = "Low Risk";
+      if (cappedPct > 70) riskLevel = "High Risk";
+      else if (cappedPct > 35) riskLevel = "Medium Risk";
+      
+      return {
+        formattedVal: `${cappedPct}% Probability`,
+        explanation: `Estimated probability risk score for '${target}' [${riskLevel}].`
+      };
+    }
+
+    // 4. Standard Classification (Logistic Regression / XGBoost Classifier)
+    const isClassification = modelType === "LOGISTIC_REG" || modelType === "BOOSTED_TREE_CLASSIFIER";
+    if (isClassification) {
+      const activeProbKey = `${predKey}_probs`;
+      const activeProbs = row[activeProbKey];
+      const highestProb = activeProbs && Array.isArray(activeProbs) 
+        ? Math.round(Math.max(...activeProbs.map((p: any) => p.prob)) * 100) 
+        : null;
+      const confidenceText = highestProb ? ` with ${highestProb}% model confidence` : "";
+
+      if (target === "churned") {
+        const text = String(val) === "1" ? "Churned (High Risk)" : "Loyal (Active)";
+        const exp = String(val) === "1" 
+          ? `User is predicted to churn due to low engagement/high tickets${confidenceText}.`
+          : `User is predicted to stay active and loyal${confidenceText}.`;
+        return { formattedVal: text, explanation: exp };
+      }
+      if (target === "is_fraud") {
+        const text = String(val) === "1" ? "Fraudulent (High Risk)" : "Legitimate (Secure)";
+        const exp = String(val) === "1"
+          ? `Transaction flag raises fraud alarms based on risk scores${confidenceText}.`
+          : `Transaction verified safe and secure${confidenceText}.`;
+        return { formattedVal: text, explanation: exp };
+      }
+      if (target === "is_high_risk") {
+        const text = String(val) === "1" ? "High Default Risk" : "Low Default Risk (Safe)";
+        const exp = String(val) === "1"
+          ? `Applicant has elevated risk of defaulting on loan payouts${confidenceText}.`
+          : `Applicant meets standard credit scoring parameters${confidenceText}.`;
+        return { formattedVal: text, explanation: exp };
+      }
+
+      return {
+        formattedVal: `Class Label: ${val}`,
+        explanation: `Predicted category class tag for target label '${target}'${confidenceText}.`
+      };
+    }
+
+    // 5. Standard Numeric Regression (Continuous metrics)
+    if (isLinearReg && isNum) {
+      const targetLower = target.toLowerCase();
+      const isMoney = targetLower.includes("price") || targetLower.includes("spend") || targetLower.includes("ltv") || targetLower.includes("amount") || targetLower.includes("cost");
+      
+      if (isMoney) {
+        return {
+          formattedVal: `$${numVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          explanation: `Estimated financial value projection for the model target '${target}'.`
+        };
+      }
+      
+      if (targetLower.includes("units") || targetLower.includes("demand") || targetLower.includes("volume") || targetLower.includes("orders")) {
+        return {
+          formattedVal: `${Math.round(numVal).toLocaleString()} units`,
+          explanation: `Projected unit count/demand frequency for target '${target}'.`
+        };
+      }
+
+      return {
+        formattedVal: numVal.toLocaleString(),
+        explanation: `Continuous regression value projection matching model inputs for '${target}'.`
+      };
+    }
+
+    // Fallback
+    return {
+      formattedVal: String(val),
+      explanation: `Prediction outcome result returned for field '${predKey}'.`
+    };
+  };
+
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs transition-all duration-300 hover:border-blue-200 space-y-6">
+      
+      {/* Header */}
+      <div className="border-b border-slate-200 pb-4 flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="rounded-xl bg-blue-50 p-2 text-blue-600 shadow-3xs">
+            <Settings2 className="h-5 w-5 animate-spin-slow" />
+          </div>
+          <div>
+            <h2 className="text-xl font-bold tracking-tight text-slate-800">6. Model Testing & Inference</h2>
+            <p className="text-xs text-slate-500 mt-1">
+              Verify your trained model's predictions by passing input parameter values or batch uploading files.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {/* Download SQL script button */}
+          <button
+            onClick={handleDownloadScript}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 hover:text-slate-900 px-4.5 py-2 text-xs font-bold transition-all shadow-3xs cursor-pointer"
+          >
+            <Download className="h-4 w-4 text-blue-600" />
+            Download SQL Script
+          </button>
+          
+          <button 
+            onClick={() => triggerBuddyHelp("How do BQML ML.PREDICT queries function, and how can I construct custom inputs?")}
+            className="text-slate-400 hover:text-slate-750 p-1 cursor-pointer transition-colors"
+          >
+            <Info className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div className="flex gap-2 rounded-xl bg-slate-100 p-1 border border-slate-200 max-w-xs">
+        <button
+          onClick={() => setActiveTab("single")}
+          className={`flex-1 flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-3xs font-extrabold tracking-wide uppercase transition-all cursor-pointer ${
+            activeTab === "single"
+              ? "bg-blue-600 text-white shadow-xs"
+              : "text-slate-500 hover:text-slate-800"
+          }`}
+        >
+          Custom Inputs
+        </button>
+        <button
+          onClick={() => setActiveTab("batch")}
+          className={`flex-1 flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-3xs font-extrabold tracking-wide uppercase transition-all cursor-pointer ${
+            activeTab === "batch"
+              ? "bg-blue-600 text-white shadow-xs"
+              : "text-slate-500 hover:text-slate-800"
+          }`}
+        >
+          Batch CSV
+        </button>
+      </div>
+
+      {/* Content Panels */}
+      {activeTab === "single" ? (
+        <div className="grid gap-6 md:grid-cols-12 items-start">
+          
+          {/* Inputs Form */}
+          <form onSubmit={handleSingleSubmit} className="md:col-span-7 bg-slate-50 border border-slate-200 rounded-xl p-5 space-y-4">
+            <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">Input Feature Values</h3>
+            
+            <div className="grid gap-4 sm:grid-cols-2">
+              {selectedFeatures.map(feat => {
+                const colInfo = previewData?.columns.find(c => c.name === feat);
+                const isNum = colInfo?.type === "INT64" || colInfo?.type === "FLOAT64";
+                return (
+                  <div key={feat} className="space-y-1">
+                    <label className="block text-2xs font-bold text-slate-500 uppercase tracking-wider">
+                      {feat}
+                      <span className="text-3xs text-blue-500 font-normal ml-1">({colInfo?.type || "STRING"})</span>
+                    </label>
+                    <input
+                      type={isNum ? "number" : "text"}
+                      step={colInfo?.type === "FLOAT64" ? "0.01" : "1"}
+                      value={customInputs[feat] || ""}
+                      onChange={(e) => handleInputChange(feat, e.target.value)}
+                      className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-800 outline-none focus:border-blue-500 transition-colors"
+                      placeholder={isNum ? "0" : "Enter text"}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            <button
+              type="submit"
+              disabled={isSingleTesting}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white px-5 py-2.5 text-xs font-bold cursor-pointer transition-colors shadow-2xs"
+            >
+              {isSingleTesting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Running ML.PREDICT...
+                </>
+              ) : (
+                <>
+                  <Play className="h-4 w-4" />
+                  Run Custom Test Prediction
+                </>
+              )}
+            </button>
+          </form>
+
+          {/* Single Result Viewer */}
+          <div className="md:col-span-5 space-y-4 min-h-[220px]">
+            <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">Prediction Output</h3>
+            
+            {singleError && (
+              <div className="flex items-start gap-2 rounded-xl bg-rose-50 border border-rose-200 p-4 text-rose-600 text-xs">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-500" />
+                <span>{singleError}</span>
+              </div>
+            )}
+
+            {!singleResult && !singleError && (
+              <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-slate-400 text-xs flex flex-col justify-center items-center h-48 bg-slate-50/20">
+                <Settings2 className="h-8 w-8 text-slate-300 mb-2 animate-pulse" />
+                <span>Configure features on the left and run test.</span>
+              </div>
+            )}
+
+            {singleResult && (
+              <div className="space-y-4 animate-fade-in">
+                {(() => {
+                  const out = getPredictionOutput(singleResult);
+                  const isClassification = modelType === "LOGISTIC_REG" || modelType === "BOOSTED_TREE_CLASSIFIER";
+                  const expl = getOutcomeExplanation(out.key, out.val, singleResult);
+
+                  return (
+                    <div className="rounded-xl border border-blue-150 bg-blue-50/20 p-5 space-y-3.5 shadow-2xs">
+                      <div>
+                        <span className="text-3xs font-bold text-blue-600 uppercase tracking-widest block">Predicted Field</span>
+                        <span className="text-sm font-bold text-slate-800 mt-0.5 block">{out.key}</span>
+                      </div>
+
+                      <div className="border-t border-slate-200 pt-3">
+                        <span className="text-3xs font-bold text-slate-450 uppercase block font-sans">Predicted Outcome</span>
+                        <div className="text-2xl font-extrabold text-slate-850 mt-1">
+                          {expl.formattedVal}
+                        </div>
+                        <p className="text-[10px] text-slate-500 mt-1.5 leading-normal font-sans italic">
+                          {expl.explanation}
+                        </p>
+                      </div>
+
+                      {/* Render probabilities if classification */}
+                      {isClassification && out.probs && Array.isArray(out.probs) && (
+                        <div className="border-t border-slate-200 pt-3 space-y-2">
+                          <span className="text-3xs font-bold text-slate-450 uppercase block">Prediction Class Probabilities</span>
+                          <div className="space-y-1.5">
+                            {out.probs.map((p: any, idx: number) => (
+                              <div key={idx} className="space-y-0.5">
+                                <div className="flex justify-between text-3xs font-semibold text-slate-600">
+                                  <span>Class: {p.label}</span>
+                                  <span>{(p.prob * 100).toFixed(0)}%</span>
+                                </div>
+                                <div className="w-full bg-slate-200 h-1.5 rounded-full overflow-hidden">
+                                  <div 
+                                    className="bg-blue-600 h-full rounded-full transition-all duration-300"
+                                    style={{ width: `${p.prob * 100}%` }}
+                                  />
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* SQL Code Block Accordion */}
+                <div className="space-y-1">
+                  <span className="text-[10px] text-slate-400">SQL Prediction Query:</span>
+                  <pre className="text-2xs font-mono p-3 bg-slate-900 border border-slate-950 text-slate-200 rounded-lg overflow-x-auto select-all max-h-24 scrollbar-thin">
+                    <code>{singleSqlUsed}</code>
+                  </pre>
+                </div>
+              </div>
+            )}
+
+          </div>
+        </div>
+      ) : (
+        /* Batch CSV Test Panel */
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row items-center gap-4">
+            {/* File selection box */}
+            <div className="flex-1 flex items-center justify-between border border-dashed border-slate-200 bg-slate-50 p-4 rounded-xl">
+              <label className="flex items-center gap-3 cursor-pointer">
+                <div className="rounded-full bg-blue-105 bg-blue-50 p-2.5 text-blue-600">
+                  <Upload className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <span className="text-xs font-bold text-slate-800 block">
+                    {batchFileName ? batchFileName : "Upload Test CSV File"}
+                  </span>
+                  <span className="text-4xs text-slate-500 block mt-0.5">
+                    CSV schema must align with selected feature columns
+                  </span>
+                </div>
+                <input
+                  type="file"
+                  accept=".csv"
+                  onChange={handleBatchFileChange}
+                  disabled={isBatchTesting}
+                  className="hidden"
+                />
+              </label>
+
+              {batchFile && (
+                <button
+                  onClick={() => {
+                    setBatchFile(null);
+                    setBatchFileName("");
+                    setBatchResults(null);
+                  }}
+                  className="text-4xs font-bold text-rose-500 hover:underline cursor-pointer"
+                >
+                  Clear File
+                </button>
+              )}
+            </div>
+
+            <button
+              onClick={handleBatchSubmit}
+              disabled={isBatchTesting || !batchFile}
+              className="rounded-xl bg-blue-600 hover:bg-blue-500 text-white px-5 py-3 text-xs font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 transition-colors shadow-2xs"
+            >
+              {isBatchTesting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin inline mr-1" />
+                  Testing...
+                </>
+              ) : (
+                "Run Batch Inference"
+              )}
+            </button>
+          </div>
+
+          {batchError && (
+            <div className="flex items-start gap-2 rounded-xl bg-rose-50 border border-rose-200 p-4 text-rose-600 text-xs">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-550" />
+              <span>{batchError}</span>
+            </div>
+          )}
+
+          {/* Table display */}
+          {batchResults && (
+            <div className="space-y-2 animate-fade-in">
+              <span className="text-xs font-bold text-slate-500 flex items-center gap-1.5">
+                <Table className="h-4 w-4 text-blue-600" />
+                Batch Prediction Outcomes Preview (Top 5 rows)
+              </span>
+
+              <div className="max-h-56 overflow-auto rounded-lg border border-slate-200 bg-white shadow-2xs">
+                <table className="w-full border-collapse text-left text-2xs text-slate-700">
+                  <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-800 font-bold">
+                    <tr>
+                      {batchResults.columns.map(col => (
+                        <th key={col.name} className="px-4 py-2 font-semibold text-slate-700">
+                          {col.name}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {batchResults.rows.map((row, idx) => (
+                      <tr key={idx} className="hover:bg-slate-50/50">
+                        {batchResults.columns.map(col => {
+                          const val = row[col.name];
+                          const isPred = col.name.startsWith("predicted_") || col.name === "CENTROID_ID" || col.name === "forecast_value";
+                          return (
+                            <td 
+                              key={col.name} 
+                              className={`px-4 py-2 truncate max-w-[160px] font-medium text-slate-600 ${
+                                isPred ? "font-bold text-blue-600" : ""
+                              }`}
+                            >
+                              {val === null || val === undefined ? (
+                                <span className="text-slate-400 italic">null</span>
+                              ) : typeof val === "object" ? (
+                                JSON.stringify(val)
+                              ) : (
+                                String(val)
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+    </div>
+  );
+};

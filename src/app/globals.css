@@ -1,26 +1,117 @@
 @import "tailwindcss";
 
 :root {
+  /* Default: Modern Light (Teachable Machine White/Blue) */
+  --background: #f8fafc;
+  --background-alt: #f1f5f9;
+  --card-bg: #ffffff;
+  --border-color: #e2e8f0;
+  --text-muted: #64748b;
+  --foreground: #0f172a;
+  --foreground-alt: #334155;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-light: #eff6ff;
+}
+
+.theme-dark {
+  /* Modern Dark (Console Style) */
+  --background: #0f172a;
+  --background-alt: #1e293b;
+  --card-bg: #1e293b;
+  --border-color: #334155;
+  --text-muted: #94a3b8;
+  --foreground: #f8fafc;
+  --foreground-alt: #e2e8f0;
+  --accent: #3b82f6;
+  --accent-hover: #60a5fa;
+  --accent-light: #1e3a8a;
+}
+
+.theme-minimal {
+  /* Minimal Apple (Clean White/Black) */
   --background: #ffffff;
-  --foreground: #171717;
+  --background-alt: #f5f5f7;
+  --card-bg: #ffffff;
+  --border-color: #d2d2d7;
+  --text-muted: #86868b;
+  --foreground: #1d1d1f;
+  --foreground-alt: #333333;
+  --accent: #000000;
+  --accent-hover: #333333;
+  --accent-light: #f5f5f7;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
+  --font-sans: Arial, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+  /* Dynamic Core Overrides */
+  --color-white: var(--card-bg);
+  --color-slate-50: var(--background);
+  --color-slate-100: var(--background-alt);
+  --color-slate-200: var(--border-color);
+  --color-slate-500: var(--text-muted);
+  --color-slate-550: var(--text-muted);
+  --color-slate-600: var(--text-muted);
+  --color-slate-700: var(--foreground-alt);
+  --color-slate-800: var(--foreground);
+  --color-slate-850: var(--foreground);
+  --color-slate-900: var(--foreground);
+  --color-blue-50: var(--accent-light);
+  --color-blue-600: var(--accent);
+  --color-blue-500: var(--accent-hover);
+  
+  --animate-blink: blink 1s step-end infinite;
+  --animate-fade-in: fadeIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+
+  @keyframes blink {
+    from, to { opacity: 1; }
+    50% { opacity: 0; }
+  }
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
   }
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: Arial, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  overflow-x: hidden;
+}
+
+/* Custom Scrollbar Utility */
+.scrollbar-thin::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.scrollbar-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+.scrollbar-thin::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* Blink cursor style */
+.animate-blink {
+  animation: blink 1s step-end infinite;
+}
+
+/* Fade-in animation class */
+.animate-fade-in {
+  animation: fadeIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Force normal font weight and disable forced uppercase styling globally */
+body, button, select, input, textarea, th, td, pre, code, span, p, h1, h2, h3, h4, h5, h6, label, div, a {
+  font-weight: normal !important;
+  text-transform: none !important;
 }
