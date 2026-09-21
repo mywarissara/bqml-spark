@@ -45,30 +45,123 @@ export async function POST(req: Request) {
     const cleanDatasetName = datasetName.includes(".") ? datasetName.split(".").pop()! : datasetName;
     const modelFQN = `${projectId}.${cleanDatasetName}.${modelName}`;
 
-    // Compile single SELECT query for custom inputs
-    const featureSelects = Object.entries(inputs).map(([key, val]) => {
-      const isNum = !isNaN(Number(val)) && val !== "";
-      if (isNum) {
-        return `${Number(val)} AS ${key}`;
+    // 1. Query actual feature columns required by the model via model.getMetadata()
+    let modelFeatureNames: string[] = [];
+    const featureTypeMap: Record<string, string> = {};
+
+    try {
+      const [modelMeta] = await bq.dataset(cleanDatasetName).model(modelName).getMetadata();
+      if (modelMeta?.featureColumns && Array.isArray(modelMeta.featureColumns)) {
+        modelMeta.featureColumns.forEach((col: any) => {
+          if (col.name) {
+            modelFeatureNames.push(col.name);
+            if (col.type?.typeKind) {
+              featureTypeMap[col.name] = col.type.typeKind;
+            }
+          }
+        });
       }
-      return `'${String(val).replace(/'/g, "\\'")}' AS ${key}`;
-    }).join(", ");
+    } catch (metaErr) {
+      console.warn("Could not query model getMetadata in predict route:", metaErr);
+    }
 
-    const sql = `SELECT * FROM ML.PREDICT(MODEL \`${modelFQN}\`,
-      (SELECT ${featureSelects})
-    );`;
+    // Fallback to ML.FEATURE_INFO if getMetadata did not yield feature columns
+    if (modelFeatureNames.length === 0) {
+      try {
+        const [featureRows] = await bq.query({
+          query: `SELECT input FROM ML.FEATURE_INFO(MODEL \`${modelFQN}\`)`,
+        });
+        modelFeatureNames = (featureRows || []).map((r: any) => String(r.input || "")).filter(Boolean);
+      } catch (err) {
+        console.warn("Could not query ML.FEATURE_INFO in predict route:", err);
+      }
+    }
 
-    const [job] = await bq.createQueryJob({ query: sql });
-    const [rows] = await job.getQueryResults();
+    // 2. Build the initial input map from user inputs + required features
+    const allFeatureKeys = Array.from(new Set([
+      ...modelFeatureNames,
+      ...Object.keys(inputs || {}),
+    ]));
+
+    const currentInputs: Record<string, any> = {};
+    for (const key of allFeatureKeys) {
+      const userVal = inputs?.[key];
+      if (userVal !== undefined && userVal !== null && userVal !== "") {
+        currentInputs[key] = userVal;
+      } else {
+        const kind = (featureTypeMap[key] || "").toUpperCase();
+        if (kind.includes("INT") || kind.includes("FLOAT") || kind.includes("NUMERIC")) {
+          currentInputs[key] = 0;
+        } else if (kind === "BOOL") {
+          currentInputs[key] = false;
+        } else {
+          currentInputs[key] = key.toLowerCase().includes("id") ? "1" : "sample";
+        }
+      }
+    }
+
+    // 3. Resilient prediction execution with auto-healing retry loop
+    let rows: any = null;
+    let finalSql = "";
+    let lastError: any = null;
+
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const featureSelects = Object.entries(currentInputs).map(([key, val]) => {
+        const kind = (featureTypeMap[key] || "").toUpperCase();
+        const isNum =
+          kind.includes("INT") ||
+          kind.includes("FLOAT") ||
+          kind.includes("NUMERIC") ||
+          (!isNaN(Number(val)) && val !== "" && typeof val !== "boolean" && !kind.includes("STRING"));
+
+        if (isNum) {
+          return `${Number(val || 0)} AS \`${key}\``;
+        }
+        if (typeof val === "boolean") {
+          return `${val} AS \`${key}\``;
+        }
+        return `'${String(val ?? "").replace(/'/g, "\\'")}' AS \`${key}\``;
+      }).join(", ");
+
+      finalSql = `SELECT * FROM ML.PREDICT(MODEL \`${modelFQN}\`,
+  (SELECT ${featureSelects})
+);`;
+
+      try {
+        const [job] = await bq.createQueryJob({ query: finalSql });
+        const [queryResults] = await job.getQueryResults();
+        rows = queryResults;
+        break; // Successfully obtained predictions!
+      } catch (err: any) {
+        lastError = err;
+        const errMsg = err.message || "";
+        console.warn(`ML.PREDICT attempt ${attempt + 1} encountered error:`, errMsg);
+
+        // Auto-heal missing column errors: "Column <col_name> is not found in the input data to the PREDICT function"
+        const missingMatch = errMsg.match(/Column\s+([a-zA-Z0-9_]+)\s+is not found in the input data to the PREDICT function/i);
+        if (missingMatch && missingMatch[1]) {
+          const missingCol = missingMatch[1];
+          console.log(`Auto-healing missing column for ML.PREDICT: ${missingCol}`);
+          const isIdOrStr = missingCol.toLowerCase().includes("id") || missingCol.toLowerCase().includes("name") || missingCol.toLowerCase().includes("code");
+          currentInputs[missingCol] = isIdOrStr ? "1" : 0;
+          continue; // Retry with missing column injected
+        }
+
+        // Unrecoverable error
+        throw err;
+      }
+    }
 
     if (!rows || rows.length === 0) {
+      if (lastError) throw lastError;
       throw new Error("No prediction outputs returned from BigQuery.");
     }
 
     return NextResponse.json({
       success: true,
       predictionRow: rows[0],
-      sqlUsed: sql,
+      sqlUsed: finalSql,
+      requiredFeatures: Object.keys(currentInputs),
       isSimulated: false,
     });
   } catch (error: any) {

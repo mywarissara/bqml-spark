@@ -12,7 +12,8 @@ function cleanPrivateKey(key: string): string {
 
 export async function POST(req: Request) {
   try {
-    const { projectId, datasetName, clientEmail, privateKey } = await req.json();
+    const body = await req.json().catch(() => ({}));
+    const { projectId, datasetName, clientEmail, privateKey } = body;
 
     if (!projectId || !datasetName || !clientEmail || !privateKey) {
       return NextResponse.json(

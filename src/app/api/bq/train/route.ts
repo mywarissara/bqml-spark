@@ -43,10 +43,35 @@ export async function POST(req: Request) {
     // Wait for the query execution (model training) to complete
     await job.promise();
 
+    // Extract actual feature columns that BigQuery trained the model with
+    let trainedFeatures: string[] = [];
+    const cleanDataset = datasetName.includes(".") ? datasetName.split(".").pop()! : datasetName;
+
+    try {
+      const [modelMeta] = await bq.dataset(cleanDataset).model(modelName).getMetadata();
+      if (modelMeta?.featureColumns && Array.isArray(modelMeta.featureColumns)) {
+        trainedFeatures = modelMeta.featureColumns.map((c: any) => c.name).filter(Boolean);
+      }
+    } catch (metaErr) {
+      console.warn("Could not query model getMetadata after training:", metaErr);
+    }
+
+    if (trainedFeatures.length === 0) {
+      try {
+        const [featureRows] = await bq.query({
+          query: `SELECT input FROM ML.FEATURE_INFO(MODEL \`${projectId}.${cleanDataset}.${modelName}\`)`,
+        });
+        trainedFeatures = (featureRows || []).map((r: any) => String(r.input || "")).filter(Boolean);
+      } catch (featErr) {
+        console.warn("Could not query ML.FEATURE_INFO after training:", featErr);
+      }
+    }
+
     return NextResponse.json({
       success: true,
       jobId: job.id,
       message: `Model '${modelName}' successfully trained.`,
+      trainedFeatures,
       isSimulated: false,
     });
   } catch (error: any) {

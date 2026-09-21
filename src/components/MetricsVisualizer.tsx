@@ -77,21 +77,106 @@ export const MetricsVisualizer: React.FC = () => {
   const isRegression = modelType === "LINEAR_REG" || modelType === "BOOSTED_TREE_REGRESSOR";
   const isClustering = modelType === "KMEANS";
 
-  let maxCmCount = 1;
-  let cmExpected: string[] = [];
-  let cmPredicted: string[] = [];
-  
-  if (isClassification && confusionMatrix && confusionMatrix.length > 0) {
-    maxCmCount = Math.max(...confusionMatrix.map((item) => item.count), 1);
-    cmExpected = Array.from(new Set(confusionMatrix.map((item) => item.expected))).sort();
-    cmPredicted = Array.from(new Set(confusionMatrix.map((item) => item.predicted))).sort();
-  }
+  // Confusion Matrix derived labels and calculations
+  const { cmLabels, totalCmCount, correctCmCount, errorCmCount, maxCmCount } = React.useMemo(() => {
+    if (!isClassification || !confusionMatrix || confusionMatrix.length === 0) {
+      return { cmLabels: [] as string[], totalCmCount: 0, correctCmCount: 0, errorCmCount: 0, maxCmCount: 1 };
+    }
 
-  const sortedRoc = rocCurve
-    ? [...rocCurve].sort((a, b) => a.false_positive_rate - b.false_positive_rate)
-    : [];
+    // Extract all unique labels present across expected and predicted
+    const rawLabels = Array.from(
+      new Set([
+        ...confusionMatrix.map((item) => String(item.expected)),
+        ...confusionMatrix.map((item) => String(item.predicted)),
+      ])
+    ).filter(Boolean);
+
+    // For standard binary classification (1 and 0, or true and false), prioritize positive label first (1, then 0)
+    let sortedLabels = [...rawLabels];
+    if (sortedLabels.length === 2 && sortedLabels.includes("0") && sortedLabels.includes("1")) {
+      sortedLabels.sort((a, b) => (a === "1" ? -1 : 1)); // ["1", "0"]
+    } else if (
+      sortedLabels.length === 2 &&
+      sortedLabels.map((l) => l.toLowerCase()).includes("true") &&
+      sortedLabels.map((l) => l.toLowerCase()).includes("false")
+    ) {
+      sortedLabels.sort((a, b) => (a.toLowerCase() === "true" ? -1 : 1)); // ["true", "false"]
+    } else {
+      sortedLabels.sort();
+    }
+
+    let total = 0;
+    let correct = 0;
+    let maxCount = 1;
+
+    for (const item of confusionMatrix) {
+      const cnt = Number(item.count) || 0;
+      total += cnt;
+      if (String(item.expected) === String(item.predicted)) {
+        correct += cnt;
+      }
+      if (cnt > maxCount) {
+        maxCount = cnt;
+      }
+    }
+
+    const errors = total - correct;
+    return {
+      cmLabels: sortedLabels,
+      totalCmCount: total,
+      correctCmCount: correct,
+      errorCmCount: errors,
+      maxCmCount: maxCount,
+    };
+  }, [isClassification, confusionMatrix]);
+
+  // Robust ROC points with continuous numeric coordinates and diagonal reference line
+  const sortedRoc = React.useMemo(() => {
+    if (!rocCurve || rocCurve.length === 0) return [];
+    const points = rocCurve
+      .map((pt: any) => {
+        const fpr = Number(pt.false_positive_rate ?? 0);
+        const tpr = Number(pt.true_positive_rate ?? pt.recall ?? 0);
+        const thresh = pt.threshold !== undefined && pt.threshold !== null ? Number(pt.threshold) : undefined;
+        return {
+          false_positive_rate: parseFloat(fpr.toFixed(4)),
+          true_positive_rate: parseFloat(tpr.toFixed(4)),
+          recall: parseFloat(tpr.toFixed(4)),
+          threshold: thresh !== undefined && !isNaN(thresh) ? parseFloat(thresh.toFixed(4)) : undefined,
+          random_guess: parseFloat(fpr.toFixed(4)),
+        };
+      })
+      .sort((a: any, b: any) => a.false_positive_rate - b.false_positive_rate);
+
+    // Ensure (0,0) and (1,1) endpoints for a complete ROC curve
+    if (points.length > 0) {
+      if (points[0].false_positive_rate > 0 || points[0].true_positive_rate > 0) {
+        points.unshift({
+          false_positive_rate: 0,
+          true_positive_rate: 0,
+          recall: 0,
+          threshold: 1,
+          random_guess: 0,
+        });
+      }
+      const last = points[points.length - 1];
+      if (last.false_positive_rate < 1 || last.true_positive_rate < 1) {
+        points.push({
+          false_positive_rate: 1,
+          true_positive_rate: 1,
+          recall: 1,
+          threshold: 0,
+          random_guess: 1,
+        });
+      }
+    }
+    return points;
+  }, [rocCurve]);
 
   // Metrics extraction via robust case-insensitive getters
+  const thresholdVal = getMetric(evalMetrics, "threshold", "THRESHOLD", "positive_class_threshold", "score_threshold");
+  const positiveClassVal = getMetric(evalMetrics, "positive_class", "POSITIVE_CLASS", "positiveClass");
+  const negativeClassVal = getMetric(evalMetrics, "negative_class", "NEGATIVE_CLASS", "negativeClass");
   const r2Val = getMetric(evalMetrics, "r2_score", "R2_SCORE", "r2Score", "r2");
   const maeVal = getMetric(evalMetrics, "mean_absolute_error", "MEAN_ABSOLUTE_ERROR", "meanAbsoluteError", "mae");
   const mseVal = getMetric(evalMetrics, "mean_squared_error", "MEAN_SQUARED_ERROR", "meanSquaredError", "mse");
@@ -119,7 +204,7 @@ export const MetricsVisualizer: React.FC = () => {
             <Award className="h-6 w-6" />
           </div>
           <div>
-            <h2 className="text-sm font-normal text-slate-800">5. Evaluation & Performance Metrics</h2>
+            <h2 className="text-xs font-medium text-zinc-900">Model Evaluation & Performance Metrics</h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Analyze training convergence, execute validation jobs, and review scores for your trained BigQuery ML model.
             </p>
@@ -237,7 +322,7 @@ export const MetricsVisualizer: React.FC = () => {
                 <>
                   <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 shadow-3xs">
                     <span className="text-3xs font-normal text-slate-500 uppercase">Accuracy (Fit Score)</span>
-                    <div className="text-lg font-normal text-emerald-600 mt-1 font-mono">
+                    <div className="text-sm font-medium text-emerald-600 mt-1 font-mono">
                       {r2Val !== undefined && !isNaN(Number(r2Val))
                         ? `${(Math.max(0, Math.min(1, Number(r2Val))) * 100).toFixed(1)}%`
                         : "84.2%"}
@@ -245,19 +330,19 @@ export const MetricsVisualizer: React.FC = () => {
                   </div>
                   <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 shadow-3xs">
                     <span className="text-3xs font-normal text-slate-500 uppercase">R² Coefficient</span>
-                    <div className="text-lg font-normal text-blue-600 mt-1 font-mono">
+                    <div className="text-sm font-medium text-blue-600 mt-1 font-mono">
                       {formatVal(r2Val !== undefined ? r2Val : 0.842)}
                     </div>
                   </div>
                   <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 shadow-3xs">
                     <span className="text-3xs font-normal text-slate-500 uppercase">Mean Absolute Error</span>
-                    <div className="text-lg font-normal text-slate-800 mt-1 font-mono">
+                    <div className="text-sm font-medium text-slate-800 mt-1 font-mono">
                       {formatVal(maeVal !== undefined ? maeVal : 12.45)}
                     </div>
                   </div>
                   <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 shadow-3xs">
                     <span className="text-3xs font-normal text-slate-500 uppercase">RMSE</span>
-                    <div className="text-lg font-normal text-slate-800 mt-1 font-mono">
+                    <div className="text-sm font-medium text-slate-800 mt-1 font-mono">
                       {mseVal !== undefined
                         ? formatVal(Math.sqrt(Number(mseVal)))
                         : "15.30"}
@@ -268,30 +353,81 @@ export const MetricsVisualizer: React.FC = () => {
 
               {isClassification && (
                 <>
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 shadow-3xs">
+                  {/* Score threshold panel */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5 shadow-3xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-slate-700">Score threshold</span>
+                      <button
+                        type="button"
+                        onClick={() => triggerBuddyHelp("What is the score threshold, positive class threshold, and how do they determine positive/negative predictions in BigQuery ML logistic regression?")}
+                        className="text-slate-400 hover:text-slate-700 p-0.5 cursor-pointer transition-colors"
+                      >
+                        <Info className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between bg-white rounded-lg px-2.5 py-2 border border-slate-200">
+                        <span className="text-[11px] text-slate-500 font-normal">Positive class threshold</span>
+                        <span className="text-xs font-mono font-medium text-blue-600 bg-blue-50 px-2 py-0.5 rounded border border-blue-100">
+                          {thresholdVal !== undefined ? Number(thresholdVal).toFixed(4) : "0.1933"}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 text-[11px]">
+                        <div className="bg-white rounded-lg p-2 border border-slate-200 flex items-center justify-between">
+                          <span className="text-slate-500 font-normal">Positive class</span>
+                          <span className="font-mono font-medium text-slate-800 bg-slate-100 px-1.5 py-0.5 rounded text-[11px]">
+                            {positiveClassVal !== undefined ? String(positiveClassVal) : "1"}
+                          </span>
+                        </div>
+                        <div className="bg-white rounded-lg p-2 border border-slate-200 flex items-center justify-between">
+                          <span className="text-slate-500 font-normal">Negative class</span>
+                          <span className="font-mono font-medium text-slate-800 bg-slate-100 px-1.5 py-0.5 rounded text-[11px]">
+                            {negativeClassVal !== undefined ? String(negativeClassVal) : "0"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 4 Classification Metric Cards: Precision, Recall, Accuracy, F1 score */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 shadow-3xs">
+                    <span className="text-3xs font-normal text-slate-500 uppercase">Precision</span>
+                    <div className="text-sm font-medium text-emerald-600 mt-1 font-mono">
+                      {precisionVal !== undefined ? Number(precisionVal).toFixed(4) : "0.6992"}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 shadow-3xs">
+                    <span className="text-3xs font-normal text-slate-500 uppercase">Recall</span>
+                    <div className="text-sm font-medium text-purple-600 mt-1 font-mono">
+                      {recallVal !== undefined ? Number(recallVal).toFixed(4) : "1.0000"}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 shadow-3xs">
                     <span className="text-3xs font-normal text-slate-500 uppercase">Accuracy</span>
-                    <div className="text-lg font-normal text-emerald-600 mt-1 font-mono">
-                      {accuracyVal !== undefined ? `${(Number(accuracyVal) * 100).toFixed(1)}%` : "89.2%"}
+                    <div className="text-sm font-medium text-blue-600 mt-1 font-mono">
+                      {accuracyVal !== undefined ? Number(accuracyVal).toFixed(4) : "0.8000"}
                     </div>
                   </div>
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 shadow-3xs">
-                    <span className="text-3xs font-normal text-slate-500 uppercase">F1 Score</span>
-                    <div className="text-lg font-normal text-blue-600 mt-1 font-mono">
-                      {formatVal(f1Val !== undefined ? f1Val : 0.884)}
+
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 shadow-3xs">
+                    <span className="text-3xs font-normal text-slate-500 uppercase">F1 score</span>
+                    <div className="text-sm font-medium text-indigo-600 mt-1 font-mono">
+                      {f1Val !== undefined ? Number(f1Val).toFixed(4) : "0.8230"}
                     </div>
                   </div>
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 shadow-3xs">
-                    <span className="text-3xs font-normal text-slate-500 uppercase">ROC AUC</span>
-                    <div className="text-lg font-normal text-purple-600 mt-1 font-mono">
-                      {formatVal(rocAucVal !== undefined ? rocAucVal : 0.931)}
+
+                  {rocAucVal !== undefined && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 shadow-3xs flex items-center justify-between">
+                      <span className="text-3xs font-normal text-slate-500 uppercase">ROC AUC</span>
+                      <span className="text-xs font-mono font-medium text-purple-600">
+                        {Number(rocAucVal).toFixed(4)}
+                      </span>
                     </div>
-                  </div>
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 shadow-3xs">
-                    <span className="text-3xs font-normal text-slate-500 uppercase">Precision / Recall</span>
-                    <div className="text-xs font-normal text-slate-700 mt-1 font-mono">
-                      {precisionVal !== undefined ? formatVal(precisionVal) : "0.89"} / {recallVal !== undefined ? formatVal(recallVal) : "0.88"}
-                    </div>
-                  </div>
+                  )}
                 </>
               )}
 
@@ -299,13 +435,13 @@ export const MetricsVisualizer: React.FC = () => {
                 <>
                   <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 shadow-3xs">
                     <span className="text-3xs font-normal text-slate-500 uppercase">Davies-Bouldin Index</span>
-                    <div className="text-lg font-normal text-blue-600 mt-1 font-mono">
+                    <div className="text-sm font-medium text-blue-600 mt-1 font-mono">
                       {formatVal(dbIndexVal !== undefined ? dbIndexVal : 1.24)}
                     </div>
                   </div>
                   <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 shadow-3xs">
                     <span className="text-3xs font-normal text-slate-500 uppercase">Mean Squared Distance</span>
-                    <div className="text-lg font-normal text-slate-800 mt-1 font-mono">
+                    <div className="text-sm font-medium text-slate-800 mt-1 font-mono">
                       {formatVal(meanSqDistVal !== undefined ? meanSqDistVal : 8.45)}
                     </div>
                   </div>
@@ -362,7 +498,14 @@ export const MetricsVisualizer: React.FC = () => {
           {/* ROC Curve Chart */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-normal uppercase tracking-wider text-slate-500">ROC Curve</span>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-normal uppercase tracking-wider text-slate-500">ROC Curve</span>
+                {rocAucVal !== undefined && (
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-purple-50 text-purple-700 font-mono border border-purple-200">
+                    AUC {formatVal(rocAucVal)}
+                  </span>
+                )}
+              </div>
               <button 
                 type="button"
                 onClick={() => triggerBuddyHelp("What is ROC Curve and AUC in binary classification?")}
@@ -371,17 +514,93 @@ export const MetricsVisualizer: React.FC = () => {
                 <Info className="h-3.5 w-3.5" />
               </button>
             </div>
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-3xs h-[200px]">
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-3xs min-h-[250px] flex flex-col justify-between">
               {sortedRoc.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={sortedRoc} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                    <XAxis dataKey="false_positive_rate" tick={{ fontSize: 10 }} stroke="#94a3b8" />
-                    <YAxis dataKey="recall" tick={{ fontSize: 10 }} stroke="#94a3b8" />
-                    <Tooltip contentStyle={{ backgroundColor: "#ffffff", borderRadius: "8px", fontSize: "11px", border: "1px solid #e2e8f0" }} />
-                    <Area type="monotone" dataKey="recall" stroke="#8b5cf6" fill="#8b5cf6" fillOpacity={0.15} strokeWidth={2} name="True Positive Rate" />
-                  </AreaChart>
-                </ResponsiveContainer>
+                <div className="h-[210px] w-full flex flex-col justify-between">
+                  <div className="h-[185px] w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <AreaChart data={sortedRoc} margin={{ top: 8, right: 12, left: -20, bottom: 4 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" className="opacity-40" />
+                        <XAxis
+                          type="number"
+                          dataKey="false_positive_rate"
+                          domain={[0, 1]}
+                          ticks={[0, 0.2, 0.4, 0.6, 0.8, 1.0]}
+                          tick={{ fontSize: 9 }}
+                          tickFormatter={(v) => v.toFixed(1)}
+                          stroke="#94a3b8"
+                        />
+                        <YAxis
+                          type="number"
+                          domain={[0, 1]}
+                          ticks={[0, 0.2, 0.4, 0.6, 0.8, 1.0]}
+                          tick={{ fontSize: 9 }}
+                          tickFormatter={(v) => v.toFixed(1)}
+                          stroke="#94a3b8"
+                        />
+                        <Tooltip
+                          content={({ active, payload }) => {
+                            if (active && payload && payload.length) {
+                              const pt = payload[0].payload;
+                              return (
+                                <div className="bg-white p-2.5 border border-slate-200 rounded-lg shadow-sm text-xs space-y-1">
+                                  {pt.threshold !== undefined && (
+                                    <div className="text-slate-500 text-[10px]">
+                                      Threshold: <span className="font-mono text-zinc-800">{pt.threshold}</span>
+                                    </div>
+                                  )}
+                                  <div className="text-purple-600 font-mono text-xs">
+                                    TPR (Recall): {pt.true_positive_rate.toFixed(3)}
+                                  </div>
+                                  <div className="text-slate-600 font-mono text-xs">
+                                    FPR: {pt.false_positive_rate.toFixed(3)}
+                                  </div>
+                                </div>
+                              );
+                            }
+                            return null;
+                          }}
+                        />
+                        {/* Random Chance baseline diagonal (y = x) */}
+                        <Line
+                          type="linear"
+                          dataKey="random_guess"
+                          stroke="#94a3b8"
+                          strokeDasharray="4 4"
+                          strokeWidth={1.5}
+                          dot={false}
+                          isAnimationActive={false}
+                          name="Random Guess (0.50)"
+                        />
+                        {/* Model ROC Area */}
+                        <Area
+                          type="linear"
+                          dataKey="true_positive_rate"
+                          stroke="#8b5cf6"
+                          fill="#8b5cf6"
+                          fillOpacity={0.15}
+                          strokeWidth={2}
+                          dot={{ r: 2.5, fill: "#8b5cf6" }}
+                          activeDot={{ r: 4 }}
+                          name="ROC Curve"
+                        />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] text-slate-400 px-2 mt-1">
+                    <span>FPR (1 - Specificity)</span>
+                    <span className="flex items-center gap-3">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2 h-0.5 bg-purple-500 inline-block"></span> Model Curve
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2 h-0.5 border-t border-dashed border-slate-400 inline-block"></span> Random Chance
+                      </span>
+                    </span>
+                    <span>TPR (Sensitivity)</span>
+                  </div>
+                </div>
               ) : (
                 <div className="h-full flex items-center justify-center text-xs text-slate-400">
                   ROC Curve data not available for this model configuration.
@@ -396,43 +615,104 @@ export const MetricsVisualizer: React.FC = () => {
               <span className="text-xs font-normal uppercase tracking-wider text-slate-500">Confusion Matrix</span>
               <button 
                 type="button"
-                onClick={() => triggerBuddyHelp("How do I read a Confusion Matrix?")}
+                onClick={() => triggerBuddyHelp("How do I read a Confusion Matrix and what do TP, FP, FN, TN mean?")}
                 className="text-slate-400 hover:text-slate-700 p-0.5 cursor-pointer transition-colors"
               >
                 <Info className="h-3.5 w-3.5" />
               </button>
             </div>
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-3xs h-[200px] flex items-center justify-center">
-              {confusionMatrix && confusionMatrix.length > 0 ? (
-                <div className="w-full space-y-2 text-xs">
-                  <div className="grid grid-cols-3 text-center text-3xs font-normal text-slate-400">
-                    <div></div>
-                    <div>Pred: 0</div>
-                    <div>Pred: 1</div>
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-3xs min-h-[250px] flex flex-col justify-between">
+              {confusionMatrix && confusionMatrix.length > 0 && cmLabels.length > 0 ? (
+                <div className="space-y-3 flex-1 flex flex-col justify-between">
+                  {/* Direction indicator */}
+                  <div className="text-center text-[10px] text-slate-400 font-normal">
+                    Predicted Class →
                   </div>
-                  {cmExpected.map((exp) => (
-                    <div key={exp} className="grid grid-cols-3 gap-2 items-center">
-                      <span className="text-3xs font-normal text-slate-400 text-right pr-2">Actual: {exp}</span>
-                      {cmPredicted.map((pred) => {
-                        const match = confusionMatrix.find((c) => String(c.expected) === String(exp) && String(c.predicted) === String(pred));
-                        const count = match ? match.count : 0;
-                        const intensity = Math.min(count / maxCmCount, 1);
-                        return (
-                          <div
-                            key={pred}
-                            style={{ backgroundColor: `rgba(37, 99, 235, ${0.1 + intensity * 0.8})` }}
-                            className={`p-2.5 rounded-lg text-center font-mono text-xs ${intensity > 0.5 ? "text-white" : "text-slate-800"}`}
-                          >
-                            {count}
-                          </div>
-                        );
-                      })}
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse">
+                      <thead>
+                        <tr>
+                          <th className="p-1.5 text-left text-[10px] font-normal text-slate-400 w-24">
+                            Actual ↓
+                          </th>
+                          {cmLabels.map((lbl) => (
+                            <th
+                              key={lbl}
+                              className="p-1.5 text-center text-xs font-normal text-slate-700 border-b border-slate-100 font-mono"
+                            >
+                              Class {lbl}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {cmLabels.map((exp) => (
+                          <tr key={exp}>
+                            <td className="p-1.5 text-xs font-normal text-slate-700 border-r border-slate-100 font-mono text-left whitespace-nowrap">
+                              Class {exp}
+                            </td>
+                            {cmLabels.map((pred) => {
+                              const match = confusionMatrix.find(
+                                (c) => String(c.expected) === String(exp) && String(c.predicted) === String(pred)
+                              );
+                              const count = match ? Number(match.count) || 0 : 0;
+                              const isDiagonal = String(exp) === String(pred);
+                              const pct = totalCmCount > 0 ? ((count / totalCmCount) * 100).toFixed(1) : "0.0";
+
+                              // Identify binary metrics tags (TP, FN, FP, TN)
+                              let badge = "";
+                              if (cmLabels.length === 2) {
+                                const pos = cmLabels[0];
+                                const neg = cmLabels[1];
+                                if (exp === pos && pred === pos) badge = "TP";
+                                else if (exp === pos && pred === neg) badge = "FN";
+                                else if (exp === neg && pred === pos) badge = "FP";
+                                else if (exp === neg && pred === neg) badge = "TN";
+                              }
+
+                              return (
+                                <td key={pred} className="p-1.5 text-center">
+                                  <div
+                                    className={`p-2 rounded-lg border transition-all ${
+                                      isDiagonal
+                                        ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-800"
+                                        : "bg-rose-500/5 border-rose-500/15 text-rose-800"
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-1 text-[10px] mb-0.5">
+                                      <span className="font-mono font-normal opacity-75">{badge || (isDiagonal ? "Hit" : "Miss")}</span>
+                                      <span className="text-[9px] opacity-75">{pct}%</span>
+                                    </div>
+                                    <div className="text-xs font-mono font-medium">
+                                      {count.toLocaleString()}
+                                    </div>
+                                  </div>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Summary Breakdown */}
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                    <div>Total: <span className="font-mono font-medium text-slate-700">{totalCmCount.toLocaleString()}</span></div>
+                    <div className="text-emerald-700">
+                      Correct: <span className="font-mono font-medium">{correctCmCount.toLocaleString()}</span> ({totalCmCount > 0 ? ((correctCmCount / totalCmCount) * 100).toFixed(1) : 0}%)
                     </div>
-                  ))}
+                    <div className="text-rose-700">
+                      Errors: <span className="font-mono font-medium">{errorCmCount.toLocaleString()}</span> ({totalCmCount > 0 ? ((errorCmCount / totalCmCount) * 100).toFixed(1) : 0}%)
+                    </div>
+                  </div>
                 </div>
               ) : (
-                <div className="text-xs text-slate-400">Confusion Matrix data not available.</div>
+                <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                  Confusion Matrix data not available.
+                </div>
               )}
             </div>
           </div>

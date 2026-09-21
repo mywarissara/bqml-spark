@@ -44,24 +44,32 @@ export async function POST(req: Request) {
         };
       } else if (type === "LOGISTIC_REG" || type === "BOOSTED_TREE_CLASSIFIER") {
         metrics = {
-          accuracy: 0.892,
-          f1_score: 0.884,
-          roc_auc: 0.931,
-          precision: 0.891,
-          recall: 0.878,
+          threshold: 0.1933,
+          positive_class_threshold: 0.1933,
+          score_threshold: 0.1933,
+          positive_class: "1",
+          negative_class: "0",
+          precision: 0.6992,
+          recall: 1.0000,
+          accuracy: 0.8000,
+          f1_score: 0.8230,
+          roc_auc: 0.9310,
         };
         rocCurve = [
-          { false_positive_rate: 0.0, recall: 0.0 },
-          { false_positive_rate: 0.1, recall: 0.65 },
-          { false_positive_rate: 0.2, recall: 0.82 },
-          { false_positive_rate: 0.4, recall: 0.91 },
-          { false_positive_rate: 1.0, recall: 1.0 },
+          { threshold: 1.0000, false_positive_rate: 0.0000, true_positive_rate: 0.0000, recall: 0.0000 },
+          { threshold: 0.8500, false_positive_rate: 0.0350, true_positive_rate: 0.5200, recall: 0.5200 },
+          { threshold: 0.6500, false_positive_rate: 0.0820, true_positive_rate: 0.7400, recall: 0.7400 },
+          { threshold: 0.5000, false_positive_rate: 0.1450, true_positive_rate: 0.8650, recall: 0.8650 },
+          { threshold: 0.3500, false_positive_rate: 0.2240, true_positive_rate: 0.9400, recall: 0.9400 },
+          { threshold: 0.1933, false_positive_rate: 0.3738, true_positive_rate: 1.0000, recall: 1.0000 },
+          { threshold: 0.1000, false_positive_rate: 0.5800, true_positive_rate: 1.0000, recall: 1.0000 },
+          { threshold: 0.0000, false_positive_rate: 1.0000, true_positive_rate: 1.0000, recall: 1.0000 },
         ];
         confusionMatrix = [
-          { expected: "0", predicted: "0", count: 420 },
-          { expected: "0", predicted: "1", count: 30 },
-          { expected: "1", predicted: "0", count: 25 },
-          { expected: "1", predicted: "1", count: 380 },
+          { expected: "1", predicted: "1", count: 465 },
+          { expected: "1", predicted: "0", count: 0 },
+          { expected: "0", predicted: "1", count: 200 },
+          { expected: "0", predicted: "0", count: 335 },
         ];
       } else if (type === "KMEANS") {
         metrics = {
@@ -143,8 +151,20 @@ export async function POST(req: Request) {
 
     if (isClassification) {
       try {
-        const [rocRows] = await bq.query({ query: `SELECT * FROM ML.ROC_CURVE(MODEL ${modelPath})` });
-        rocCurve = rocRows;
+        const [rocRows] = await bq.query({
+          query: `SELECT * FROM ML.ROC_CURVE(MODEL ${modelPath}) ORDER BY false_positive_rate ASC, threshold DESC`,
+        });
+        rocCurve = (rocRows || []).map((r: any) => {
+          const fpr = Number(r.false_positive_rate?.value ?? r.false_positive_rate ?? 0);
+          const tpr = Number(r.true_positive_rate?.value ?? r.recall?.value ?? r.true_positive_rate ?? r.recall ?? 0);
+          const thresh = r.threshold?.value ?? r.threshold;
+          return {
+            threshold: thresh !== undefined && thresh !== null ? Number(thresh) : undefined,
+            false_positive_rate: isNaN(fpr) ? 0 : fpr,
+            true_positive_rate: isNaN(tpr) ? 0 : tpr,
+            recall: isNaN(tpr) ? 0 : tpr,
+          };
+        });
       } catch (e) {
         console.warn("Could not fetch ROC curve for model:", e);
       }
@@ -154,20 +174,20 @@ export async function POST(req: Request) {
         
         const flatCM: any[] = [];
         for (const row of cmRows) {
-          const expected = row.expected_label;
+          const expected = row.expected_label?.value ?? row.expected_label;
           if (Array.isArray(row.predicted_labels)) {
             for (const p of row.predicted_labels) {
               flatCM.push({
-                expected: String(expected),
-                predicted: String(p.predicted_label),
-                count: Number(p.count),
+                expected: String(p.expected_label?.value ?? expected ?? ""),
+                predicted: String(p.predicted_label?.value ?? p.predicted_label ?? ""),
+                count: Number(p.count?.value ?? p.count ?? 0),
               });
             }
           } else {
             flatCM.push({
-              expected: String(expected),
-              predicted: String(row.predicted_label),
-              count: Number(row.num_predicted || row.count || 0),
+              expected: String(expected ?? ""),
+              predicted: String(row.predicted_label?.value ?? row.predicted_label ?? ""),
+              count: Number(row.count?.value ?? row.num_predicted?.value ?? row.count ?? row.num_predicted ?? 0),
             });
           }
         }
@@ -186,6 +206,30 @@ export async function POST(req: Request) {
       }
     }
 
+    // Query trained feature names via getMetadata and fallback to ML.FEATURE_INFO
+    let trainedFeatures: string[] = [];
+    const cleanDataset = datasetName.includes(".") ? datasetName.split(".").pop()! : datasetName;
+
+    try {
+      const [modelMeta] = await bq.dataset(cleanDataset).model(modelName).getMetadata();
+      if (modelMeta?.featureColumns && Array.isArray(modelMeta.featureColumns)) {
+        trainedFeatures = modelMeta.featureColumns.map((c: any) => c.name).filter(Boolean);
+      }
+    } catch (metaErr) {
+      console.warn("Could not query model getMetadata in eval route:", metaErr);
+    }
+
+    if (trainedFeatures.length === 0) {
+      try {
+        const [featureRows] = await bq.query({
+          query: `SELECT input FROM ML.FEATURE_INFO(MODEL ${modelPath})`,
+        });
+        trainedFeatures = (featureRows || []).map((r: any) => String(r.input || "")).filter(Boolean);
+      } catch (e) {
+        console.warn("Could not fetch ML.FEATURE_INFO for model:", e);
+      }
+    }
+
     return NextResponse.json({
       success: true,
       metrics,
@@ -193,6 +237,7 @@ export async function POST(req: Request) {
       rocCurve,
       confusionMatrix,
       centroids,
+      trainedFeatures,
       sqlUsed: evalSql,
       isSimulated: false,
     });

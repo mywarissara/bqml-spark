@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useBq } from "@/context/BqContext";
 import { 
   Play, 
@@ -14,7 +14,8 @@ import {
   Settings2,
   Table,
   Sparkles,
-  Info
+  Info,
+  RotateCcw
 } from "lucide-react";
 
 export const ModelTestingPanel: React.FC = () => {
@@ -24,9 +25,12 @@ export const ModelTestingPanel: React.FC = () => {
     clientEmail,
     privateKey,
     isConnected,
+    activeTableId,
     modelName,
     modelType,
+    targetLabel: contextTargetLabel,
     selectedFeatures,
+    setSelectedFeatures,
     previewData,
     sqlPreview,
     activeHackathon,
@@ -38,6 +42,8 @@ export const ModelTestingPanel: React.FC = () => {
     setSingleResult,
     singleSqlUsed,
     setSingleSqlUsed,
+    trainedFeatures,
+    setTrainedFeatures,
   } = useBq();
 
   const [activeTab, setActiveTab] = useState<"single" | "batch">("single");
@@ -51,29 +57,121 @@ export const ModelTestingPanel: React.FC = () => {
   const [batchResults, setBatchResults] = useState<{ columns: any[]; rows: any[] } | null>(null);
   const [batchError, setBatchError] = useState<string | null>(null);
 
-  // Initialize input defaults based on features, preserving existing values
-  useEffect(() => {
-    if (selectedFeatures && selectedFeatures.length > 0) {
-      const currentKeys = Object.keys(customInputs);
-      const isMatch = selectedFeatures.length === currentKeys.length && 
-                      selectedFeatures.every(f => currentKeys.includes(f));
-      
-      if (!isMatch) {
-        const defaults: Record<string, string> = {};
-        selectedFeatures.forEach(feat => {
-          const col = previewData?.columns.find(c => c.name === feat);
-          if (col?.type === "INT64" || col?.type === "FLOAT64") {
-            defaults[feat] = "0";
-          } else {
-            defaults[feat] = "";
-          }
-        });
-        setCustomInputs(defaults);
-        setSingleResult(null);
+  // Derive effective features strictly aligning with the columns the user trained
+  const effectiveFeatures = useMemo(() => {
+    // 1. If trainedFeatures is recorded, verify it actually matches the current active table
+    if (trainedFeatures && trainedFeatures.length > 0) {
+      const validTrained = trainedFeatures.filter((n) => n !== contextTargetLabel);
+      if (!previewData?.columns || validTrained.some((f) => previewData.columns.some((c) => c.name === f))) {
+        return validTrained;
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedFeatures, previewData]);
+
+    // 2. Parse training query if available to extract the exact trained columns
+    if (sqlPreview) {
+      const selectMatch = sqlPreview.match(/SELECT\s+([\s\S]+?)\s+FROM/i);
+      if (selectMatch && selectMatch[1]) {
+        const selectBody = selectMatch[1].trim();
+        if (selectBody === "*") {
+          if (previewData?.columns) {
+            return previewData.columns
+              .map((c) => c.name)
+              .filter((n) => n !== contextTargetLabel);
+          }
+        } else {
+          const parsedCols = selectBody
+            .split(",")
+            .map((c) => c.trim().replace(/^`|`$/g, ""))
+            .filter((n) => n && n !== contextTargetLabel);
+          if (parsedCols.length > 0) {
+            return parsedCols;
+          }
+        }
+      }
+    }
+
+    // 3. If selectedFeatures is specified in context
+    if (selectedFeatures && selectedFeatures.length > 0) {
+      return selectedFeatures.filter((n) => n !== contextTargetLabel);
+    }
+
+    // 4. Default to all preview columns except target
+    if (previewData?.columns && previewData.columns.length > 0) {
+      return previewData.columns
+        .map((c) => c.name)
+        .filter((n) => n !== contextTargetLabel);
+    }
+
+    return [];
+  }, [trainedFeatures, sqlPreview, selectedFeatures, previewData, contextTargetLabel]);
+
+  // Synchronize context selectedFeatures if it was initially unpopulated
+  useEffect(() => {
+    if ((!selectedFeatures || selectedFeatures.length === 0) && effectiveFeatures.length > 0) {
+      setSelectedFeatures(effectiveFeatures);
+    }
+  }, [selectedFeatures, effectiveFeatures, setSelectedFeatures]);
+
+  // Helper to load sample values from a specific row of previewData
+  const loadRowValues = (rowIndex: number) => {
+    if (!previewData?.rows || !previewData.rows[rowIndex]) return;
+    const row = previewData.rows[rowIndex];
+    const newInputs: Record<string, string> = {};
+    effectiveFeatures.forEach((feat) => {
+      if (row[feat] !== undefined && row[feat] !== null) {
+        newInputs[feat] = String(row[feat]);
+      } else {
+        const col = previewData?.columns.find((c) => c.name === feat);
+        newInputs[feat] = col?.type === "INT64" || col?.type === "FLOAT64" ? "0" : "";
+      }
+    });
+    setCustomInputs(newInputs);
+    setSingleResult(null);
+  };
+
+  // Fingerprint of current dataset, table, model, and effective features to detect updates
+  const datasetFingerprint = useMemo(() => {
+    const rowSample = previewData?.rows?.[0] ? JSON.stringify(previewData.rows[0]) : "";
+    return `${activeTableId || "table"}::${modelName || "model"}::${effectiveFeatures.join(",")}::${rowSample}`;
+  }, [activeTableId, modelName, effectiveFeatures, previewData]);
+
+  const lastFingerprintRef = useRef<string>("");
+
+  // Initialize and synchronize input defaults from previewData row 0 whenever dataset, model, or features change
+  useEffect(() => {
+    if (effectiveFeatures.length > 0) {
+      const isNewDatasetOrModel = lastFingerprintRef.current !== datasetFingerprint;
+      const currentKeys = Object.keys(customInputs);
+      const isMissingFeatures = !effectiveFeatures.every(
+        (f) => currentKeys.includes(f) && customInputs[f] !== undefined && customInputs[f] !== ""
+      );
+
+      // Refresh inputs when dataset/model changes or if required features are not present in inputs
+      if (isNewDatasetOrModel || currentKeys.length === 0 || isMissingFeatures) {
+        lastFingerprintRef.current = datasetFingerprint;
+        const firstRow = previewData?.rows?.[0];
+        const newInputs: Record<string, string> = {};
+
+        effectiveFeatures.forEach((feat) => {
+          if (firstRow && firstRow[feat] !== undefined && firstRow[feat] !== null) {
+            newInputs[feat] = String(firstRow[feat]);
+          } else if (customInputs[feat] !== undefined && customInputs[feat] !== "" && !isNewDatasetOrModel) {
+            newInputs[feat] = customInputs[feat];
+          } else {
+            const col = previewData?.columns?.find((c) => c.name === feat);
+            newInputs[feat] = col?.type === "INT64" || col?.type === "FLOAT64" ? "0" : "sample";
+          }
+        });
+
+        setCustomInputs(newInputs);
+
+        if (isNewDatasetOrModel) {
+          setSingleResult(null);
+          setSingleSqlUsed("");
+        }
+      }
+    }
+  }, [effectiveFeatures, previewData, datasetFingerprint]);
 
   const triggerBuddyHelp = (question: string) => {
     setBuddyPreQuery(question);
@@ -94,6 +192,17 @@ export const ModelTestingPanel: React.FC = () => {
     setSingleResult(null);
 
     try {
+      // Ensure all columns from current table's first row are supplied if omitted
+      const payloadInputs = { ...customInputs };
+      if (previewData?.rows?.[0]) {
+        const row0 = previewData.rows[0];
+        Object.keys(row0).forEach((col) => {
+          if (col !== contextTargetLabel && (payloadInputs[col] === undefined || payloadInputs[col] === "")) {
+            payloadInputs[col] = String(row0[col] ?? "");
+          }
+        });
+      }
+
       const response = await fetch("/api/bq/predict", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -104,13 +213,26 @@ export const ModelTestingPanel: React.FC = () => {
           privateKey,
           modelName,
           modelType,
-          inputs: customInputs,
+          inputs: payloadInputs,
         }),
       });
 
       const data = await response.json();
       if (!response.ok || !data.success) {
         throw new Error(data.error || "Failed to compile test prediction.");
+      }
+
+      if (data.requiredFeatures && data.requiredFeatures.length > 0) {
+        setTrainedFeatures(data.requiredFeatures);
+        setCustomInputs((prev) => {
+          const updated = { ...prev };
+          data.requiredFeatures.forEach((rf: string) => {
+            if (updated[rf] === undefined && payloadInputs[rf] !== undefined) {
+              updated[rf] = String(payloadInputs[rf]);
+            }
+          });
+          return updated;
+        });
       }
 
       setSingleResult(data.predictionRow);
@@ -147,7 +269,7 @@ export const ModelTestingPanel: React.FC = () => {
         await new Promise(resolve => setTimeout(resolve, 1500));
         
         // Parse simulated rows from input features schema
-        const cols = selectedFeatures.map(f => {
+        const cols = effectiveFeatures.map(f => {
           const colInfo = previewData?.columns.find(c => c.name === f);
           return { name: f, type: colInfo?.type || "STRING" };
         });
@@ -171,7 +293,7 @@ export const ModelTestingPanel: React.FC = () => {
         const mockRows = [];
         for (let i = 0; i < 5; i++) {
           const row: Record<string, any> = {};
-          selectedFeatures.forEach(f => {
+          effectiveFeatures.forEach(f => {
             const colInfo = previewData?.columns.find(c => c.name === f);
             row[f] = colInfo?.type === "INT64" || colInfo?.type === "FLOAT64" ? Math.floor(Math.random() * 80) : "test";
           });
@@ -259,8 +381,7 @@ export const ModelTestingPanel: React.FC = () => {
   };
 
   const targetLabel = () => {
-    const defaultLabel = previewData?.columns[previewData.columns.length - 1]?.name || "label";
-    return defaultLabel;
+    return contextTargetLabel || previewData?.columns[previewData.columns.length - 1]?.name || "label";
   };
 
   // Compile full SQL Pipeline script for download
@@ -269,7 +390,7 @@ export const ModelTestingPanel: React.FC = () => {
     const cleanDatasetName = datasetName.includes(".") ? datasetName.split(".").pop()! : datasetName;
     const modelFQN = `\`${projectId || "project"}.${cleanDatasetName || "dataset"}.${modelName}\``;
     
-    let sampleValuesSql = selectedFeatures.map(f => {
+    let sampleValuesSql = effectiveFeatures.map(f => {
       const col = previewData?.columns.find(c => c.name === f);
       if (col?.type === "INT64" || col?.type === "FLOAT64") return `0 AS ${f}`;
       return `'test_value' AS ${f}`;
@@ -461,12 +582,12 @@ SELECT * FROM ML.PREDICT(MODEL ${modelFQN},
       {/* Header */}
       <div className="border-b border-slate-200 pb-4 flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <div className="rounded-xl bg-blue-50 p-2 text-blue-600 shadow-3xs">
-            <Settings2 className="h-5 w-5 animate-spin-slow" />
+          <div className="rounded-lg bg-zinc-100 p-2 text-zinc-700">
+            <Settings2 className="h-4 w-4 animate-spin-slow" />
           </div>
           <div>
-            <h2 className="text-xl font-bold tracking-tight text-slate-800">6. Model Testing & Inference</h2>
-            <p className="text-xs text-slate-500 mt-1">
+            <h2 className="text-xs font-medium tracking-tight text-zinc-900">Model Testing & Inference</h2>
+            <p className="text-xs text-zinc-500 mt-0.5">
               Verify your trained model's predictions by passing input parameter values or batch uploading files.
             </p>
           </div>
@@ -476,10 +597,10 @@ SELECT * FROM ML.PREDICT(MODEL ${modelFQN},
           {/* Download SQL script button */}
           <button
             onClick={handleDownloadScript}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 hover:text-slate-900 px-4.5 py-2 text-xs font-bold transition-all shadow-3xs cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 hover:text-zinc-900 px-3 py-1.5 text-xs font-medium transition-colors shadow-2xs cursor-pointer"
           >
-            <Download className="h-4 w-4 text-blue-600" />
-            Download SQL Script
+            <Download className="h-3.5 w-3.5 text-zinc-500" />
+            Download SQL
           </button>
           
           <button 
@@ -492,23 +613,23 @@ SELECT * FROM ML.PREDICT(MODEL ${modelFQN},
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-2 rounded-xl bg-slate-100 p-1 border border-slate-200 max-w-xs">
+      <div className="flex gap-2 rounded-xl bg-zinc-100 p-1 border border-zinc-200 max-w-xs">
         <button
           onClick={() => setActiveTab("single")}
-          className={`flex-1 flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-3xs font-extrabold tracking-wide uppercase transition-all cursor-pointer ${
+          className={`flex-1 flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors cursor-pointer ${
             activeTab === "single"
-              ? "bg-blue-600 text-white shadow-xs"
-              : "text-slate-500 hover:text-slate-800"
+              ? "bg-zinc-900 text-white shadow-2xs"
+              : "text-zinc-600 hover:text-zinc-900"
           }`}
         >
-          Custom Inputs
+          Custom inputs
         </button>
         <button
           onClick={() => setActiveTab("batch")}
-          className={`flex-1 flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-3xs font-extrabold tracking-wide uppercase transition-all cursor-pointer ${
+          className={`flex-1 flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors cursor-pointer ${
             activeTab === "batch"
-              ? "bg-blue-600 text-white shadow-xs"
-              : "text-slate-500 hover:text-slate-800"
+              ? "bg-zinc-900 text-white shadow-2xs"
+              : "text-zinc-600 hover:text-zinc-900"
           }`}
         >
           Batch CSV
@@ -520,46 +641,85 @@ SELECT * FROM ML.PREDICT(MODEL ${modelFQN},
         <div className="grid gap-6 md:grid-cols-12 items-start">
           
           {/* Inputs Form */}
-          <form onSubmit={handleSingleSubmit} className="md:col-span-7 bg-slate-50 border border-slate-200 rounded-xl p-5 space-y-4">
-            <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">Input Feature Values</h3>
-            
-            <div className="grid gap-4 sm:grid-cols-2">
-              {selectedFeatures.map(feat => {
-                const colInfo = previewData?.columns.find(c => c.name === feat);
-                const isNum = colInfo?.type === "INT64" || colInfo?.type === "FLOAT64";
-                return (
-                  <div key={feat} className="space-y-1">
-                    <label className="block text-2xs font-bold text-slate-500 uppercase tracking-wider">
-                      {feat}
-                      <span className="text-3xs text-blue-500 font-normal ml-1">({colInfo?.type || "STRING"})</span>
-                    </label>
-                    <input
-                      type={isNum ? "number" : "text"}
-                      step={colInfo?.type === "FLOAT64" ? "0.01" : "1"}
-                      value={customInputs[feat] || ""}
-                      onChange={(e) => handleInputChange(feat, e.target.value)}
-                      className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-800 outline-none focus:border-blue-500 transition-colors"
-                      placeholder={isNum ? "0" : "Enter text"}
-                    />
-                  </div>
-                );
-              })}
+          <form onSubmit={handleSingleSubmit} className="md:col-span-7 bg-zinc-50 border border-zinc-200 rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-zinc-200/80 pb-3">
+              <div>
+                <h3 className="text-xs font-medium text-zinc-900">Input Feature Values</h3>
+                <p className="text-[11px] text-zinc-400 mt-0.5">Test individual record prediction with ML.PREDICT</p>
+              </div>
+              
+              {previewData?.rows && previewData.rows.length > 0 && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="text-[10px] text-zinc-400">Fill:</span>
+                  <button
+                    type="button"
+                    onClick={() => loadRowValues(0)}
+                    className="text-[11px] px-2 py-1 rounded-md border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 transition-colors cursor-pointer shadow-2xs font-medium"
+                    title="Load sample values from Row 1 of your dataset"
+                  >
+                    Row 1
+                  </button>
+                  {previewData.rows.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => loadRowValues(1)}
+                      className="text-[11px] px-2 py-1 rounded-md border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 transition-colors cursor-pointer shadow-2xs font-medium"
+                      title="Load sample values from Row 2 of your dataset"
+                    >
+                      Row 2
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
+            
+            {effectiveFeatures.length > 0 ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {effectiveFeatures.map(feat => {
+                  const colInfo = previewData?.columns?.find(c => c.name === feat);
+                  const isNum = colInfo?.type === "INT64" || colInfo?.type === "FLOAT64";
+                  return (
+                    <div key={feat} className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-medium text-zinc-700 truncate" title={feat}>
+                          {feat}
+                        </label>
+                        <span className="text-[10px] text-zinc-400 font-mono">
+                          {colInfo?.type || "STRING"}
+                        </span>
+                      </div>
+                      <input
+                        type={isNum ? "number" : "text"}
+                        step={colInfo?.type === "FLOAT64" ? "0.01" : "1"}
+                        value={customInputs[feat] !== undefined ? customInputs[feat] : ""}
+                        onChange={(e) => handleInputChange(feat, e.target.value)}
+                        className="w-full bg-white border border-zinc-200 rounded-lg px-3 py-1.5 text-xs text-zinc-900 outline-none focus:border-zinc-400 transition-colors"
+                        placeholder={isNum ? "0" : "Enter text"}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rounded-lg border border-dashed border-zinc-200 p-6 text-center text-xs text-zinc-400">
+                <span>No input features detected. Please verify your dataset preview in Step 1.</span>
+              </div>
+            )}
 
             <button
               type="submit"
-              disabled={isSingleTesting}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white px-5 py-2.5 text-xs font-bold cursor-pointer transition-colors shadow-2xs"
+              disabled={isSingleTesting || effectiveFeatures.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white px-4 py-2 text-xs font-medium cursor-pointer transition-colors shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isSingleTesting ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Running ML.PREDICT...
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>Running ML.PREDICT...</span>
                 </>
               ) : (
                 <>
-                  <Play className="h-4 w-4" />
-                  Run Custom Test Prediction
+                  <Play className="h-3.5 w-3.5" />
+                  <span>Run Custom Test Prediction</span>
                 </>
               )}
             </button>
@@ -567,7 +727,7 @@ SELECT * FROM ML.PREDICT(MODEL ${modelFQN},
 
           {/* Single Result Viewer */}
           <div className="md:col-span-5 space-y-4 min-h-[220px]">
-            <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">Prediction Output</h3>
+            <h3 className="text-xs font-medium text-zinc-900">Prediction Output</h3>
             
             {singleError && (
               <div className="flex items-start gap-2 rounded-xl bg-rose-50 border border-rose-200 p-4 text-rose-600 text-xs">
@@ -593,13 +753,13 @@ SELECT * FROM ML.PREDICT(MODEL ${modelFQN},
                   return (
                     <div className="rounded-xl border border-blue-150 bg-blue-50/20 p-5 space-y-3.5 shadow-2xs">
                       <div>
-                        <span className="text-3xs font-bold text-blue-600 uppercase tracking-widest block">Predicted Field</span>
-                        <span className="text-sm font-bold text-slate-800 mt-0.5 block">{out.key}</span>
+                        <span className="text-xs text-zinc-400 block">Predicted field</span>
+                        <span className="text-xs font-medium text-zinc-900 mt-0.5 block">{out.key}</span>
                       </div>
 
-                      <div className="border-t border-slate-200 pt-3">
-                        <span className="text-3xs font-bold text-slate-450 uppercase block font-sans">Predicted Outcome</span>
-                        <div className="text-2xl font-extrabold text-slate-850 mt-1">
+                      <div className="border-t border-zinc-200 pt-3">
+                        <span className="text-xs text-zinc-400 block">Predicted outcome</span>
+                        <div className="text-sm font-medium text-zinc-900 mt-1">
                           {expl.formattedVal}
                         </div>
                         <p className="text-[10px] text-slate-500 mt-1.5 leading-normal font-sans italic">

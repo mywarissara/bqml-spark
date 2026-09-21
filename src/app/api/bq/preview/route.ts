@@ -1,5 +1,10 @@
 import { BigQuery } from "@google-cloud/bigquery";
 import { NextResponse } from "next/server";
+import { 
+  SAMPLE_DATASETS, 
+  getSampleDatasetByTable, 
+  getSampleDatasetById 
+} from "@/lib/sampleDatasets";
 
 function cleanPrivateKey(key: string): string {
   if (!key) return "";
@@ -12,33 +17,28 @@ function cleanPrivateKey(key: string): string {
 
 export async function POST(req: Request) {
   try {
-    const { projectId, datasetName, clientEmail, privateKey, tableId } = await req.json();
+    const body = await req.json().catch(() => ({}));
+    const { projectId, datasetName, clientEmail, privateKey, tableId } = body;
 
     const isSimulatedMode = !projectId || !datasetName || !clientEmail || !privateKey;
 
     if (isSimulatedMode) {
-      const mockColumns = [
-        { name: "customer_id", type: "STRING" },
-        { name: "age", type: "INT64" },
-        { name: "tenure_months", type: "INT64" },
-        { name: "sessions_last_month", type: "INT64 text-xs" },
-        { name: "total_spend", type: "FLOAT64" },
-        { name: "churned", type: "INT64" }
-      ];
-      const mockRows = Array.from({ length: 10 }).map((_, i) => ({
-        customer_id: `CUST_${1000 + i}`,
-        age: 25 + i * 3,
-        tenure_months: 12 + i * 2,
-        sessions_last_month: 8 + i,
-        total_spend: 250.5 + i * 110,
-        churned: i % 3 === 0 ? 1 : 0
+      const match =
+        getSampleDatasetByTable(tableId || "") ||
+        getSampleDatasetById(tableId || "") ||
+        SAMPLE_DATASETS[0];
+
+      const mockColumns = match.columns.map((c) => ({
+        name: c.name,
+        type: c.type,
       }));
+      const mockRows = match.generateRows(15);
 
       return NextResponse.json({
         success: true,
         columns: mockColumns,
         rows: mockRows,
-        isSimulated: true
+        isSimulated: true,
       });
     }
 
@@ -89,7 +89,7 @@ export async function POST(req: Request) {
       success: true,
       columns,
       rows,
-      isSimulated: false
+      isSimulated: false,
     });
   } catch (error: any) {
     console.error("GCP BigQuery Table Preview Error:", error);

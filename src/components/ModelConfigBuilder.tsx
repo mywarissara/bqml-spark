@@ -126,13 +126,13 @@ export const ModelConfigBuilder: React.FC = () => {
   if (!previewData) {
     return (
       <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs transition-all duration-300 hover:border-blue-200">
-        <div className="mb-4 border-b border-slate-200/80 pb-4">
-          <h2 className="text-xl font-bold tracking-tight text-slate-800 flex items-center gap-2">
-            <Cpu className="h-5 w-5 text-blue-600" />
-            3. Model Configuration Builder
+        <div className="mb-4 border-b border-zinc-200/80 pb-4">
+          <h2 className="text-xs font-medium tracking-tight text-zinc-900 flex items-center gap-2">
+            <Cpu className="h-4 w-4 text-zinc-700" />
+            2. Model Configuration
           </h2>
         </div>
-        <div className="rounded-xl border border-slate-250 bg-slate-50 p-8 text-center text-slate-500 text-sm">
+        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-8 text-center text-zinc-500 text-xs">
           Please connect to BigQuery and select a dataset to configure your model.
         </div>
       </div>
@@ -142,15 +142,15 @@ export const ModelConfigBuilder: React.FC = () => {
   const columns = previewData.columns.map((c) => c.name);
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs transition-all duration-300 hover:border-blue-200 space-y-6">
+    <div className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-xs transition-all duration-300 space-y-6">
       
-      <div className="border-b border-slate-200/80 pb-4 flex items-center justify-between">
+      <div className="border-b border-zinc-200/80 pb-4 flex items-center justify-between">
         <div>
-          <h2 className="text-xl font-bold tracking-tight text-slate-850 flex items-center gap-2">
-            <Cpu className="h-5 w-5 text-blue-600" />
-            3. Model Configuration Builder
+          <h2 className="text-xs font-medium tracking-tight text-zinc-900 flex items-center gap-2">
+            <Cpu className="h-4 w-4 text-zinc-700" />
+            2. Model Configuration
           </h2>
-          <p className="mt-1 text-xs text-slate-500">
+          <p className="mt-0.5 text-xs text-zinc-500">
             Design your BigQuery ML model structure, select columns, and tune hyperparameters.
           </p>
         </div>

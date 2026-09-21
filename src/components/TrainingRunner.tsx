@@ -38,11 +38,11 @@ export const TrainingRunner: React.FC = () => {
       <div className="mb-6 flex flex-wrap items-center justify-between border-b border-slate-200/80 pb-4 gap-4">
         <div className="flex items-center justify-between w-full">
           <div>
-            <h2 className="text-xl font-bold tracking-tight text-slate-800 flex items-center gap-2">
-              <Terminal className="h-5 w-5 text-blue-600" />
-              4. Live Training Console
+            <h2 className="text-xs font-medium tracking-tight text-zinc-900 flex items-center gap-2">
+              <Terminal className="h-4 w-4 text-zinc-700" />
+              3. Live Training Console
             </h2>
-            <p className="mt-1 text-xs text-slate-500">
+            <p className="mt-0.5 text-xs text-zinc-500">
               Submit the model definition query to BigQuery ML and view execution progress.
             </p>
           </div>

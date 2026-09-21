@@ -47,8 +47,8 @@ export interface BqContextType {
   // Data Selection
   activeTab: "sample" | "custom" | "csv";
   setActiveTab: (v: "sample" | "custom" | "csv") => void;
-  sampleType: "churn" | "house_price" | "anomaly";
-  setSampleType: (v: "churn" | "house_price" | "anomaly") => void;
+  sampleType: string;
+  setSampleType: (v: string) => void;
   customTableId: string;
   setCustomTableId: (v: string) => void;
   previewData: PreviewData | null;
@@ -118,6 +118,8 @@ export interface BqContextType {
   setSingleResult: (v: any) => void;
   singleSqlUsed: string;
   setSingleSqlUsed: (v: string) => void;
+  trainedFeatures: string[];
+  setTrainedFeatures: (features: string[]) => void;
   theme: "light" | "dark" | "minimal";
   setTheme: (t: "light" | "dark" | "minimal") => void;
 }
@@ -159,7 +161,7 @@ export const BqProvider: React.FC<{ children: React.ReactNode }> = ({
   const [isConnected, setIsConnected] = useState(false);
 
   const [activeTab, setActiveTab] = useState<"sample" | "custom" | "csv">("sample");
-  const [sampleType, setSampleType] = useState<"churn" | "house_price" | "anomaly">("churn");
+  const [sampleType, setSampleType] = useState<string>("equity_price");
   const [customTableId, setCustomTableId] = useState("");
   const [previewData, setPreviewData] = useState<PreviewData | null>(null);
   const [csvFileName, setCsvFileName] = useState<string | null>(null);
@@ -350,6 +352,7 @@ export const BqProvider: React.FC<{ children: React.ReactNode }> = ({
   const [modelType, setModelType] = useState<ModelType>("LOGISTIC_REG");
   const [targetLabel, setTargetLabel] = useState("");
   const [selectedFeatures, setSelectedFeatures] = useState<string[]>([]);
+  const [trainedFeatures, setTrainedFeatures] = useState<string[]>([]);
   const [hyperparameters, setHyperparameters] = useState<Hyperparameters>({
     maxIterations: 15,
     l1Reg: 0.1,
@@ -536,6 +539,39 @@ FROM
       setConfusionMatrix(evalData.confusionMatrix);
       setCentroids(evalData.centroids || null);
 
+      const effectiveTrained = (data.trainedFeatures && data.trainedFeatures.length > 0)
+        ? data.trainedFeatures
+        : (evalData.trainedFeatures && evalData.trainedFeatures.length > 0)
+        ? evalData.trainedFeatures
+        : selectedFeatures.length > 0
+        ? selectedFeatures.filter(f => f !== targetLabel)
+        : previewData?.columns
+        ? previewData.columns.map(c => c.name).filter(c => c !== targetLabel)
+        : [];
+
+      if (effectiveTrained.length > 0) {
+        setTrainedFeatures(effectiveTrained);
+        setSelectedFeatures(effectiveTrained);
+
+        // Sync testing inputs with the freshly trained dataset row 0
+        if (previewData?.rows?.[0]) {
+          const row0 = previewData.rows[0];
+          const freshInputs: Record<string, string> = {};
+          effectiveTrained.forEach((feat: string) => {
+            if (row0[feat] !== undefined && row0[feat] !== null) {
+              freshInputs[feat] = String(row0[feat]);
+            } else {
+              const col = previewData?.columns?.find((c) => c.name === feat);
+              freshInputs[feat] = col?.type === "INT64" || col?.type === "FLOAT64" ? "0" : "sample";
+            }
+          });
+          setCustomInputs(freshInputs);
+        }
+      }
+
+      setSingleResult(null);
+      setSingleSqlUsed("");
+
       addTrainingLog("Training metadata loaded successfully.");
       addTrainingLog("Metrics and visualization charts updated!");
     } catch (err: any) {
@@ -573,6 +609,11 @@ FROM
       setRocCurve(evalData.rocCurve);
       setConfusionMatrix(evalData.confusionMatrix);
       setCentroids(evalData.centroids || null);
+
+      if (evalData.trainedFeatures && evalData.trainedFeatures.length > 0) {
+        setTrainedFeatures(evalData.trainedFeatures);
+        setSelectedFeatures(evalData.trainedFeatures);
+      }
 
       addTrainingLog("Evaluation metrics loaded successfully!");
     } catch (err: any) {
@@ -660,6 +701,8 @@ FROM
         setSingleResult,
         singleSqlUsed,
         setSingleSqlUsed,
+        trainedFeatures,
+        setTrainedFeatures,
         theme,
         setTheme,
       }}
